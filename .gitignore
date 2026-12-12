@@ -5,3 +5,16 @@ api key  chatgpt.txt
 captures/Github App Creds.png
 PresentationPFE/pfe - Copie.pptx
 PresentationPFE/presentation.pptx
+
+# Exclude private presentations, personal documents, and local exports
+/captures/
+/PresentationPFE/
+CV_*.pdf
+*.doc
+*.docx
+*.pdf
+*.ppt
+*.pptx
+*.txt
+~$*
+desktop.ini
