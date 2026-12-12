@@ -18,3 +18,11 @@ CV_*.pdf
 *.txt
 ~$*
 desktop.ini
+
+# Ignore generated private keys and signing material
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
