@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 from pathlib import Path
 
@@ -136,3 +138,65 @@ def test_webhook_signature_invalid(client, monkeypatch):
     )
     assert response.status_code == 401
     assert response.json()["error_code"] == "UNAUTHORIZED"
+
+def signed_headers(body, secret="fixture-only-secret"):
+    signature = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return {"X-Hub-Signature-256": "sha256=" + signature, "Content-Type": "application/json"}
+
+
+def test_webhook_requires_configuration(client, monkeypatch):
+    monkeypatch.setattr(settings, "webhook_secret", None)
+    response = client.post("/webhook", json={"diff_text": VALID_DIFF})
+    assert response.status_code == 503
+    assert response.json()["error_code"] == "WEBHOOK_NOT_CONFIGURED"
+
+
+def test_webhook_rejects_unknown_provider(client, monkeypatch):
+    monkeypatch.setattr(settings, "webhook_secret", "fixture-only-secret")
+    monkeypatch.setattr(settings, "webhook_provider", "unknown")
+    response = client.post("/webhook", json={"diff_text": VALID_DIFF})
+    assert response.status_code == 503
+
+
+def test_signed_webhook_accepts_valid_diff(client, monkeypatch):
+    monkeypatch.setattr(settings, "webhook_secret", "fixture-only-secret")
+    monkeypatch.setattr(settings, "webhook_provider", "github")
+    body = json.dumps({"diff_text": VALID_DIFF}).encode()
+    response = client.post("/webhook", content=body, headers=signed_headers(body))
+    assert response.status_code == 202
+    assert response.json()["normalized_stats"]["lines_added"] == 2
+
+
+def test_webhook_authenticates_before_json_parsing(client, monkeypatch):
+    monkeypatch.setattr(settings, "webhook_secret", "fixture-only-secret")
+    monkeypatch.setattr(settings, "webhook_provider", "github")
+    malformed = b'{"fixture":'
+    response = client.post("/webhook", content=malformed, headers={"Content-Type": "application/json"})
+    assert response.status_code == 401
+    response = client.post("/webhook", content=malformed, headers=signed_headers(malformed))
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID_JSON"
+    array = b'[]'
+    response = client.post("/webhook", content=array, headers=signed_headers(array))
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "INVALID_JSON"
+
+
+def test_webhook_rejects_wrong_content_type(client, monkeypatch):
+    monkeypatch.setattr(settings, "webhook_secret", "fixture-only-secret")
+    monkeypatch.setattr(settings, "webhook_provider", "github")
+    body = json.dumps({"diff_text": VALID_DIFF}).encode()
+    headers = signed_headers(body)
+    headers["Content-Type"] = "text/plain"
+    response = client.post("/webhook", content=body, headers=headers)
+    assert response.status_code == 415
+
+
+def test_webhook_limits_entire_envelope_before_parsing(client, monkeypatch):
+    monkeypatch.setattr(settings, "webhook_secret", "fixture-only-secret")
+    monkeypatch.setattr(settings, "webhook_provider", "github")
+    monkeypatch.setattr(settings, "max_diff_bytes", 10)
+    body = b"x" * (6 * 10 + 65536 + 1)
+    response = client.post("/webhook", content=body, headers=signed_headers(body))
+    assert response.status_code == 413
+    assert response.json()["error_code"] == "DIFF_TOO_LARGE"

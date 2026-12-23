@@ -1,5 +1,6 @@
-import hmac
 import hashlib
+import hmac
+import re
 from typing import Dict
 
 
@@ -9,24 +10,21 @@ def verify_webhook_signature(
     provider: str,
     secret: str,
 ) -> bool:
-    provider = (provider or "github").lower()
-
-    if provider == "gitlab":
-        token = headers.get("x-gitlab-token", "")
-        return hmac.compare_digest(token, secret)
-
-    signature_header = headers.get("x-hub-signature-256") or headers.get("x-hub-signature")
-    if not signature_header:
+    if not isinstance(secret, str) or not secret.strip():
         return False
 
-    if signature_header.startswith("sha256="):
-        signature = signature_header.split("=", 1)[1]
-        digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(signature, digest)
+    provider = (provider or "").lower()
+    if provider == "gitlab":
+        token = headers.get("x-gitlab-token", "")
+        return bool(token) and hmac.compare_digest(token.encode("utf-8"), secret.encode("utf-8"))
 
-    if signature_header.startswith("sha1="):
-        signature = signature_header.split("=", 1)[1]
-        digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha1).hexdigest()
-        return hmac.compare_digest(signature, digest)
+    if provider != "github":
+        return False
 
-    return False
+    # GitHub's legacy SHA-1 signature and unknown algorithms are not accepted.
+    signature = headers.get("x-hub-signature-256", "")
+    if not re.fullmatch(r"sha256=[0-9a-f]{64}", signature):
+        return False
+
+    digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(signature, "sha256=" + digest)

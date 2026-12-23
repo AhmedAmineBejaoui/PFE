@@ -59,7 +59,7 @@ curl -X POST http://localhost:8000/webhook \
   }'
 ```
 
-If `WEBHOOK_SECRET` is configured, signature validation is enforced.
+Webhook authentication is mandatory. Set a strong random `WEBHOOK_SECRET` and select `WEBHOOK_PROVIDER=github` or `gitlab`. Unconfigured/unsupported authentication returns 503. GitHub requires the SHA-256 HMAC in `X-Hub-Signature-256`; GitLab requires the configured token in `X-Gitlab-Token`. Legacy SHA-1 signatures are rejected. Requests must use `application/json`. The JSON envelope is bounded to six times `MAX_DIFF_BYTES` plus 64 KiB, and the existing diff limits still apply.
 
 ## Error Codes
 
@@ -71,6 +71,9 @@ If `WEBHOOK_SECRET` is configured, signature validation is enforced.
 | 413 | DIFF_TOO_LARGE | Exceeds size or line limit |
 | 422 | UNSUPPORTED_BINARY_CHANGE | Binary diffs not supported |
 | 401 | UNAUTHORIZED | Invalid webhook signature |
+| 503 | WEBHOOK_NOT_CONFIGURED | Webhook authentication unavailable |
+| 415 | INVALID_CONTENT_TYPE | Unsupported webhook media type |
+| 400 | INVALID_JSON | Malformed or non-object webhook JSON |
 | 404 | NOT_FOUND | Unknown analysis_id |
 
 ## Configuration
@@ -82,7 +85,7 @@ Environment variables:
 - `MAX_DIFF_LINES` (default: `20000`)
 - `ALLOW_BINARY` (default: `false`)
 - `SIMULATE_WORKER` (default: `false`)
-- `WEBHOOK_SECRET` (optional)
+- `WEBHOOK_SECRET` (required for webhook ingestion; keep outside source control)
 - `WEBHOOK_PROVIDER` (default: `github`)
 - `STORE_DIFF` (default: `false`)
 
@@ -92,6 +95,7 @@ Environment variables:
 - Diff content is not stored by default. Only hash + stats are persisted (safer). A future `STORE_DIFF` flag can enable storage.
 - Binary diffs are rejected by default (`ALLOW_BINARY=false`).
 - Logging avoids printing raw diff content.
+- The manual analysis and status endpoints are still unauthenticated; run this sample locally and do not expose it or use confidential diffs until application authorization is implemented.
 
 ## Run Locally
 
