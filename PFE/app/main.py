@@ -1,5 +1,6 @@
 import datetime as dt
 import logging
+import json
 import time
 from typing import Any, Dict, Optional
 
@@ -67,7 +68,7 @@ def _build_metadata_from_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     metadata = {
         "repo": repo or payload.get("repo"),
-        "provider": payload.get("provider") or settings.webhook_provider,
+        "provider": settings.webhook_provider.lower(),
         "pr_id": pr_id,
         "base_branch": payload.get("base_branch"),
         "base_sha": payload.get("base_sha") or payload.get("before"),
@@ -142,22 +143,61 @@ async def webhook(
     background_tasks: BackgroundTasks,
     db=Depends(get_db),
 ):
-    raw_body = await request.body()
-    payload: Dict[str, Any] = await request.json()
-
-    if settings.webhook_secret:
-        is_valid = verify_webhook_signature(
-            raw_body,
-            {k.lower(): v for k, v in request.headers.items()},
-            settings.webhook_provider,
-            settings.webhook_secret,
+    provider = (settings.webhook_provider or "").lower()
+    if not settings.webhook_secret or not settings.webhook_secret.strip() or provider not in {"github", "gitlab"}:
+        raise DiffImportError(
+            error_code="WEBHOOK_NOT_CONFIGURED",
+            message="Webhook authentication is not configured.",
+            status_code=503,
         )
-        if not is_valid:
+
+    # Bound the entire JSON envelope before parsing. Escaped characters can
+    # occupy up to six bytes each; allow another 64 KiB for metadata.
+    max_body_bytes = 6 * settings.max_diff_bytes + 65536
+    raw_body = bytearray()
+    async for chunk in request.stream():
+        if len(raw_body) + len(chunk) > max_body_bytes:
             raise DiffImportError(
-                error_code="UNAUTHORIZED",
-                message="Invalid webhook signature.",
-                status_code=401,
+                error_code="DIFF_TOO_LARGE",
+                message="Webhook request exceeds size limit.",
+                status_code=413,
             )
+        raw_body.extend(chunk)
+
+    if not verify_webhook_signature(
+        bytes(raw_body),
+        {k.lower(): v for k, v in request.headers.items()},
+        provider,
+        settings.webhook_secret,
+    ):
+        raise DiffImportError(
+            error_code="UNAUTHORIZED",
+            message="Invalid webhook signature.",
+            status_code=401,
+        )
+
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        raise DiffImportError(
+            error_code="INVALID_CONTENT_TYPE",
+            message="Webhook requires application/json.",
+            status_code=415,
+        )
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise DiffImportError(
+            error_code="INVALID_JSON",
+            message="Webhook requires valid JSON.",
+            status_code=400,
+        )
+    if not isinstance(payload, dict):
+        raise DiffImportError(
+            error_code="INVALID_JSON",
+            message="Webhook payload must be an object.",
+            status_code=400,
+        )
 
     diff_text = payload.get("diff_text") or payload.get("diff") or payload.get("patch")
     if not diff_text:
